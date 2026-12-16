@@ -1,0 +1,142 @@
+.opp-panel {
+  --opp-line: color-mix(in srgb, currentColor 14%, transparent);
+  --opp-tint: color-mix(in srgb, currentColor 4%, transparent);
+  --opp-green: light-dark(#107454, #61d9af);
+  --opp-warn: light-dark(#905400, #f3bc75);
+  --opp-red: light-dark(#b32935, #ff9494);
+  container-type: inline-size;
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-strong, inherit);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.opp-panel, .opp-panel * { box-sizing: border-box; }
+.opp-panel h2, .opp-panel h3, .opp-panel p, .opp-panel dl, .opp-panel dd { margin: 0; }
+.opp-panel h2 { font-size: 16px; letter-spacing: -.025em; font-weight: 600; }
+.opp-panel h3, .opp-panel strong, .opp-panel summary { font-size: inherit; font-weight: 600; }
+.opp-panel small { display: block; font-size: 12px; color: var(--text-base, inherit); opacity: .8; }
+.opp-panel .opp-line, .opp-panel .opp-ident, .opp-panel button, .opp-panel .opp-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.opp-panel .opp-line { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.opp-panel button {
+  padding: 6px 9px;
+  border: 1px solid var(--opp-line);
+  background: var(--opp-tint);
+  color: inherit;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.opp-panel button:hover { background: var(--opp-line); }
+.opp-panel button:disabled { opacity: .6; cursor: wait; }
+.opp-panel :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.opp-panel .opp-header-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.opp-panel .opp-language { display: grid; gap: 3px; font-size: 12px; }
+.opp-panel .opp-language span { display: flex; align-items: center; gap: 4px; }
+.opp-panel .opp-language select {
+  padding: 6px;
+  background: var(--opp-tint);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--opp-line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.opp-panel select option { color: CanvasText; background: Canvas; }
+.opp-panel .opp-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--opp-tint);
+  border-radius: 10px;
+  padding: 13px 0;
+  margin: 16px 0;
+  text-align: center;
+  font-size: 12px;
+}
+.opp-summary > div + div { border-left: 1px solid var(--opp-line); }
+.opp-summary strong { display: block; font-size: 21px; line-height: 1.25; margin-bottom: 3px; }
+.opp-summary > div:first-child strong { color: var(--opp-green); }
+.opp-summary strong span { font-size: 14px; font-weight: 400; }
+.opp-panel .opp-heading { margin: 18px 0 9px; }
+.opp-panel article {
+  --opp-accent: currentColor;
+  border: 1px solid var(--opp-line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 9px;
+}
+.opp-panel article[data-state="active"] {
+  --opp-accent: var(--opp-green);
+  background: color-mix(in srgb, var(--opp-green) 5%, transparent);
+  border-color: color-mix(in srgb, var(--opp-green) 38%, transparent);
+}
+.opp-panel article[data-state="wait"] { --opp-accent: var(--opp-warn); }
+.opp-panel article[data-state="auth"] { --opp-accent: var(--opp-red); }
+.opp-panel article[data-state="disabled"] { --opp-accent: var(--text-weak, currentColor); }
+.opp-panel .opp-index {
+  color: var(--opp-accent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 7px;
+  padding: 7px;
+  font: 600 12px/1.3 var(--font-mono, monospace);
+}
+.opp-panel .opp-name { flex: 1; min-width: 0; }
+.opp-panel .opp-account-name, .opp-panel .opp-rename-actions { display: flex; align-items: center; gap: 6px; }
+.opp-panel .opp-account-name strong { min-width: 0; }
+.opp-panel .opp-rename { flex: none; padding: 4px; border-color: transparent; background: transparent; }
+.opp-panel .opp-rename-form { display: grid; gap: 7px; margin-top: 10px; }
+.opp-panel .opp-rename-form input { margin-top: 3px; }
+.opp-panel .opp-badge { gap: 5px; font-size: 12px; color: var(--opp-accent); }
+.opp-panel .opp-badge::before { content: ""; height: 6px; width: 6px; background: currentColor; border-radius: 50%; }
+.opp-panel .opp-empty, .opp-panel .opp-meter, .opp-panel .opp-count { margin-top: 10px; }
+.opp-panel .opp-count { margin-bottom: 4px; color: var(--opp-accent); }
+.opp-panel .opp-count strong { font-family: var(--font-mono, monospace); }
+.opp-panel .opp-resume { margin-top: 10px; width: 100%; justify-content: center; font-weight: 500; }
+.opp-panel .opp-account-action { margin-top: 10px; }
+.opp-panel button.opp-account-action { color: var(--opp-green); }
+.opp-panel .opp-priority { margin-top: 10px; }
+.opp-panel .opp-priority-hint { margin-bottom: 8px; }
+.opp-panel .opp-schedule { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--opp-line); }
+.opp-schedule form, .opp-schedule label { display: grid; min-width: 0; gap: 5px; font-size: 12px; }
+.opp-schedule form { gap: 9px; }
+.opp-schedule input, .opp-schedule select, .opp-priority select, .opp-rename-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  background: var(--opp-tint);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--opp-line);
+  border-radius: 6px;
+}
+.opp-priority select { width: auto; max-width: 100%; }
+.opp-panel .opp-schedule form .opp-line { justify-content: flex-start; }
+.opp-panel .opp-schedule .opp-save { color: var(--opp-green); border-color: currentColor; }
+.opp-panel .opp-meter { margin-bottom: 7px; font-size: 12px; }
+.opp-panel progress { display: block; appearance: none; width: 100%; height: 5px; margin: 6px 0; }
+.opp-panel progress::-webkit-progress-bar { background: var(--opp-line); border-radius: 6px; }
+.opp-panel progress::-webkit-progress-value { background: var(--opp-green); border-radius: 6px; }
+.opp-panel progress[data-low="true"]::-webkit-progress-value { background: var(--opp-warn); }
+.opp-panel p { margin-top: 10px; font-size: 12px; }
+.opp-panel p[role="alert"] { color: var(--opp-red); }
+.opp-panel details, .opp-panel .opp-history { border-top: 1px solid var(--opp-line); padding-top: 12px; margin-top: 16px; }
+.opp-panel summary { cursor: pointer; display: list-item; }
+.opp-panel dl { display: grid; grid-template-columns: 1fr 1.25fr; gap: 9px; margin: 14px 0; font-size: 12px; }
+.opp-panel dt { opacity: .8; }
+.opp-panel dd { text-align: end; }
+@container (max-width: 278px) {
+  .opp-panel .opp-ident { flex-wrap: wrap; }
+  .opp-panel .opp-name { min-width: 65%; }
+  .opp-panel .opp-badge { margin-left: 37px; }
+  .opp-panel .opp-summary { font-size: 11px; }
+}
