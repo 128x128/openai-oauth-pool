@@ -5,7 +5,7 @@ import plugin from "../src/index.ts"
 import { createPool } from "../src/pool.ts"
 import { quotaDeadline, type Failure } from "../src/quota.ts"
 import { parseReading } from "../src/telemetry.ts"
-import { hour, nextReset, parseLocalInput } from "../src/schedule.ts"
+import { hour, localInput, nextReset, parseLocalInput } from "../src/schedule.ts"
 
 const resetTime = (failure: Failure, now: number) => quotaDeadline(failure, now)?.time
 
@@ -71,6 +71,165 @@ test("recurring resets follow their saved time zone across a DST change", () => 
   assert.equal(nextReset({ anchor, repeat: "weekly", timeZone }, now), Date.parse("2026-03-08T13:00:00Z"))
   assert.equal(nextReset({ anchor, repeat: "daily", timeZone }, now), Date.parse("2026-03-08T13:00:00Z"))
   assert.ok(Number.isNaN(parseLocalInput("2026-03-08T02:30", timeZone)))
+})
+
+test("the Rune schedule form saves local input in the given time zone", async () => {
+  const { pool, makePool } = fixture()
+  const { accountKey } = (await pool.dashboard()).accounts[0]
+  const input = { accountKey, date: "2026-12-17T09:30", repeat: "weekly", timeZone: "America/New_York" } as const
+  for (const date of ["2026-02-30T09:30", "2026-03-08T02:30", "2026-12-17T09:30Z"]) {
+    assert.deepEqual(await pool.setLocalSchedule({ ...input, date }), { saved: false })
+  }
+  assert.deepEqual(await pool.setLocalSchedule(input), { saved: true })
+  const account = (await makePool().dashboard()).accounts[0]
+  const anchor = Date.parse("2026-12-17T14:30:00Z")
+  assert.deepEqual(account.schedule, { anchor, repeat: "weekly", timeZone: input.timeZone })
+  assert.equal(account.scheduleLocal, input.date)
+  assert.equal(account.scheduleNextAt, anchor)
+})
+
+test("the separate weekly reset only applies to confirmed weekly exhaustion", async () => {
+  const { pool, makePool, state } = fixture()
+  const { accountKey } = (await pool.dashboard()).accounts[0]
+  const normal = { anchor: start + 2 * hour, repeat: "daily", timeZone: "UTC" } as const
+  const weekly = { anchor: start + 6 * hour, repeat: "weekly", timeZone: "UTC" } as const
+  const input = { accountKey, date: "2026-12-16T06:00", timeZone: "UTC", weekly: true } as const
+  await pool.setSchedule(accountKey, normal)
+  assert.deepEqual(await pool.setLocalSchedule({ ...input, repeat: "daily" }), { saved: false })
+  assert.deepEqual(await pool.setLocalSchedule({ ...input, repeat: "weekly" }), { saved: true })
+  const failure = (window: number) => ({
+    ...cap, response: { body: JSON.stringify({ error: { code: "usage_limit_reached", window_minutes: window } }) },
+  })
+  assert.equal(quotaDeadline(failure(10080), start)?.weekly, true)
+  assert.equal(quotaDeadline(failure(300), start)?.weekly, false)
+
+  const exhausted = { observedAt: start, plan: "plus", meters: [{ used: 100, minutes: 10080, resetAt: null }] }
+  pool.observe("A", exhausted)
+  await pool.exhaust("A", start + hour, "fallback", false)
+  const short = (await pool.dashboard()).accounts[0]
+  assert.equal(short.resetAt, normal.anchor)
+  assert.equal(short.weeklyPause, false)
+  await pool.resume(short.pauseId!)
+
+  state.now = start + 2 * hour
+  pool.observe("A", { ...exhausted, observedAt: state.now })
+  await pool.exhaust("A", state.now + hour, "fallback")
+  const reloaded = makePool()
+  const paused = (await reloaded.dashboard()).accounts[0]
+  assert.equal(paused.weeklyPause, true)
+  assert.equal(paused.resetAt, weekly.anchor)
+  assert.equal(paused.weeklyScheduleLocal, input.date)
+  await reloaded.exhaust("A", start + 30 * hour, "provider", true)
+  await reloaded.setSchedule(accountKey, null, true)
+  const removed = (await reloaded.dashboard()).accounts[0]
+  assert.equal(removed.resetAt, start + 30 * hour)
+  assert.equal(removed.weeklySchedule, null)
+  assert.equal(removed.weeklyPause, true)
+  assert.deepEqual(removed.schedule, normal)
+})
+
+test("selection describes the next request, unavailable higher ranks and a manual override", async () => {
+  const { pool, state } = fixture()
+  const [a, expired, b, c] = (await pool.dashboard()).accounts
+  await pool.setPriority(a.accountKey, 1)
+  await pool.setPriority(expired.accountKey, 2)
+  await pool.exhaust("A", start + hour, "provider")
+  const paused = await pool.dashboard()
+  assert.deepEqual(paused.selection, {
+    reason: "staying", nextRequest: b.accountKey, nextOnLimit: c.accountKey,
+    higherPriority: [a.accountKey, expired.accountKey],
+  })
+  assert.equal(paused.accounts[0].resetAt, start + hour)
+  await pool.setManualAccount(c.accountKey, true)
+  assert.equal((await pool.dashboard()).selection.reason, "manual")
+  await pool.setPriority(c.accountKey, "disabled")
+  assert.equal((await pool.dashboard()).selection.reason, "disabled")
+  state.now += hour
+  const after = await pool.dashboard()
+  assert.equal(after.selection.nextRequest, a.accountKey)
+  assert.equal(await pool.prepare(), "A")
+})
+
+test("switch history is bounded, reloadable and contains only verified switches", async () => {
+  const { pool, makePool, state, deadlines } = fixture()
+  const [a, , b] = (await pool.dashboard()).accounts
+  for (let i = 0; i < 53; i++) {
+    state.now++
+    assert.deepEqual(await pool.setManualAccount(i % 2 ? a.accountKey : b.accountKey, true), { saved: true })
+  }
+  state.fail = "A"
+  assert.deepEqual(await pool.setManualAccount(a.accountKey, true), { saved: false })
+  const { history } = await makePool().dashboard()
+  assert.equal(history.length, 50)
+  assert.deepEqual(history[0], { from: a.accountKey, to: b.accountKey, reason: "manual", at: state.now })
+  assert.equal(history.at(-1)?.at, state.now - 49)
+  assert.doesNotMatch(JSON.stringify(deadlines.get("switch-history")), /Личный|sk-fake-secret/)
+})
+
+test("the subscription date is inclusive, persists per account and does not change routing", async () => {
+  const { pool, makePool, state, deadlines } = fixture()
+  const [a, , b] = (await pool.dashboard()).accounts
+  for (const date of ["2026-02-29", "0000-01-01", "2026-01-01T10:00:00Z", "2026-1-01", "3ч 11м"]) {
+    assert.deepEqual(await pool.setSubscription(a.accountKey, date), { saved: false })
+  }
+  deadlines.set("subscription/A", start - hour)
+  const legacy = (await pool.dashboard()).accounts[0]
+  assert.equal(legacy.legacySubscriptionCountdownAt, start - hour)
+  assert.equal(legacy.subscriptionExpired, false)
+  assert.equal(legacy.weeklySchedule, null)
+  const today = localInput(state.now).slice(0, 10)
+  assert.deepEqual(await pool.setSubscription(a.accountKey, today), { saved: true })
+  await pool.setSubscription(b.accountKey, "2027-01-03")
+  const reloaded = makePool()
+  let data = await reloaded.dashboard()
+  assert.deepEqual(data.accounts.map(account => account.subscriptionUntil), [today, null, "2027-01-03", null])
+  assert.equal(data.accounts[0].legacySubscriptionCountdownAt, null)
+  assert.equal(data.accounts[0].subscriptionExpired, false)
+  state.now += 26 * hour
+  data = await reloaded.dashboard()
+  assert.equal(data.accounts[0].subscriptionExpired, true)
+  assert.equal(await reloaded.prepare(), "A")
+  await reloaded.setSubscription(a.accountKey, null)
+  assert.equal((await reloaded.dashboard()).accounts[0].subscriptionUntil, null)
+})
+
+test("quota reset countdowns add one smallest displayed unit and keep the weekly recurrence", async () => {
+  const { pool, makePool, state } = fixture()
+  const { accountKey } = (await pool.dashboard()).accounts[0]
+  const short = { accountKey, repeat: "once", timeZone: "UTC" } as const
+  const weekly = { accountKey, repeat: "weekly", timeZone: "Europe/Moscow", weekly: true } as const
+  for (const [value, duration] of [
+    ["3ч 11м", 3 * hour + 12 * 60_000],
+    ["через 1д 10ч", 35 * hour],
+    ["in 4 h 59 m", 5 * hour],
+    ["11час 11мин", 11 * hour + 12 * 60_000],
+    ["11 часов 11 минут", 11 * hour + 12 * 60_000],
+    ["11 hours 11 minutes", 11 * hour + 12 * 60_000],
+    ["1 час 1 минута", hour + 2 * 60_000],
+    ["2 часа 2 минуты", 2 * hour + 3 * 60_000],
+    ["11 hr 11 min.", 11 * hour + 12 * 60_000],
+    ["0м", 60_000],
+  ] as const) {
+    assert.deepEqual(await pool.setLocalSchedule({ ...short, date: value }), { saved: true })
+    const account = (await pool.dashboard()).accounts[0]
+    assert.equal(account.scheduleNextAt, start + duration)
+  }
+  for (const date of ["4д 11ч", "через 4 дня 11 часов", "in 4 days 11 hours", "4 дн. 11 ч."]) {
+    assert.deepEqual(await pool.setLocalSchedule({ ...weekly, date }), { saved: true })
+    assert.equal((await pool.dashboard()).accounts[0].weeklyScheduleNextAt, start + 108 * hour)
+  }
+  for (const value of ["через", "10", "4ч -2м", "1м 2ч", "2ч 1ч", "1д 10ч other", "999999999999999д"]) {
+    assert.deepEqual(await pool.setLocalSchedule({ ...weekly, date: value }), { saved: false })
+  }
+  const reloaded = makePool()
+  const anchor = start + 108 * hour
+  state.now = anchor - 1
+  const account = (await reloaded.dashboard()).accounts[0]
+  assert.deepEqual(account.weeklySchedule, { anchor, repeat: "weekly", timeZone: "Europe/Moscow" })
+  assert.equal(account.weeklyScheduleNextAt, anchor)
+  assert.equal(account.subscriptionUntil, null)
+  state.now++
+  assert.equal((await reloaded.dashboard()).accounts[0].weeklyScheduleNextAt, anchor + 7 * 24 * hour)
 })
 
 test("5-hour schedule waits for its next boundary, survives reload and never slides on reads", async () => {
@@ -248,7 +407,7 @@ test("ChatGPT usage limit reached without HTTP status pauses A and retries on B"
   const pause = deadlines.get("cooldown/A") as { blockedAt: number; until: number; source: string }
   assert.equal(pause.source, "fallback")
   assert.ok(pause.until >= before + hour && pause.until <= pause.blockedAt + hour)
-  assert.equal(deadlines.size, 1)
+  assert.deepEqual([...deadlines.keys()].sort(), ["cooldown/A", "switch-history"])
   await cleanup?.()
 })
 
@@ -483,4 +642,225 @@ test("request hooks preserve non-quota policy, ignore stale attribution and retr
   assert.deepEqual(switches, ["C"])
   assert.equal(event.decision.retry, true)
   await cleanup?.()
+})
+
+test("corrupt cooldown dates cannot break status, routing or a later schedule edit", async () => {
+  const { pool, deadlines } = fixture()
+  const schedule = { anchor: start + hour, repeat: "daily" }
+  deadlines.set("cooldown/A", { until: 1e30, schedule })
+  deadlines.set("cooldown/B", 1e30)
+  deadlines.set("cooldown/C", { until: start + hour, blockedAt: -1e30, providerUntil: 1e30, source: "schedule" })
+  const rows = await pool.status()
+  assert.equal(rows[0].resetAt, null)
+  assert.equal(rows[2].resetAt, null)
+  assert.equal(await pool.prepare(), "A")
+  const [a, , , c] = (await pool.dashboard()).accounts
+  assert.deepEqual(a.schedule, schedule)
+  assert.equal(c.blockedAt, null)
+  await pool.setSchedule(c.accountKey, null)
+  assert.equal((await pool.status())[3].resetAt, new Date(start + hour).toISOString())
+})
+
+test("history drops raw identifiers and extra fields on read and rewrite", async () => {
+  const { pool, deadlines } = fixture()
+  const [a, , b] = (await pool.dashboard()).accounts
+  const entry = { from: null, to: a.accountKey, at: start, reason: "manual" }
+  deadlines.set("switch-history", [
+    { ...entry, from: "private-name" }, { ...entry, to: "sk-fake-secret" },
+    { ...entry, at: 1e30 }, { ...entry, label: "private-name" },
+  ])
+  assert.deepEqual((await pool.dashboard()).history, [entry])
+  await pool.exhaust("A", start + hour)
+  assert.deepEqual(deadlines.get("switch-history"), [
+    { from: a.accountKey, to: b.accountKey, at: start, reason: "quota" }, entry,
+  ])
+})
+
+test("a failed cooldown write does not switch or poison another session's queued request", async t => {
+  const { ctx, pool, makePool, switches, deadlines } = fixture()
+  const other = makePool()
+  t.mock.method(ctx.storage, "set", async () => { throw new Error("storage unavailable") }, { times: 1 })
+  const failure = pool.exhaust("A", start + hour)
+  const queued = other.prepare()
+  await assert.rejects(failure, /storage unavailable/)
+  assert.equal(await queued, "A")
+  assert.deepEqual(switches, [])
+  assert.equal(deadlines.size, 0)
+  assert.equal(await other.exhaust("A", start + hour), "B")
+})
+
+test("an unverified activation is skipped and a history write error cannot undo a verified switch", async t => {
+  const { ctx, pool, switches, deadlines } = fixture()
+  const warn = t.mock.method(console, "warn", () => {})
+  t.mock.method(ctx.credential, "activate", async () => {}, { times: 1 })
+  const set = t.mock.method(ctx.storage, "set")
+  set.mock.mockImplementationOnce(async () => { throw new Error("private-error") }, 1)
+  assert.equal(await pool.exhaust("A", start + hour), "C")
+  assert.deepEqual(switches, ["C"])
+  assert.ok(deadlines.has("cooldown/A"))
+  assert.equal(deadlines.has("switch-history"), false)
+  assert.equal(warn.mock.callCount(), 1)
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0].arguments), /private-error/)
+})
+
+test("competing ordinary and weekly failures keep the weekly schedule and latest provider floor", async () => {
+  for (const weeklyFirst of [true, false]) {
+    const { pool, makePool, switches } = fixture()
+    const other = makePool()
+    const { accountKey } = (await pool.dashboard()).accounts[0]
+    await pool.setSchedule(accountKey, { anchor: start + hour, repeat: "daily" })
+    await pool.setSchedule(accountKey, { anchor: start + 6 * hour, repeat: "weekly" }, true)
+    await Promise.all([
+      pool.exhaust("A", start + hour, "fallback", weeklyFirst),
+      other.exhaust("A", start + 2 * hour, "provider", !weeklyFirst),
+    ])
+    const paused = (await pool.dashboard()).accounts[0]
+    assert.equal(paused.weeklyPause, true)
+    assert.equal(paused.resetAt, start + 6 * hour)
+    await Promise.all([
+      other.exhaust("A", start + 8 * hour, "provider", false),
+      pool.exhaust("A", start + 3 * hour, "provider", true),
+    ])
+    assert.deepEqual(await pool.resume(paused.pauseId!), { resumed: false })
+    const reloaded = await makePool().dashboard()
+    assert.equal(reloaded.accounts[0].weeklyPause, true)
+    assert.equal(reloaded.accounts[0].resetAt, start + 8 * hour)
+    assert.equal(reloaded.history.length, 1)
+    assert.deepEqual(switches, ["B"])
+  }
+})
+
+test("manual verification errors restore the previous hold before queued priority routing", async t => {
+  const { ctx, pool, makePool, switches } = fixture()
+  const [a, , b, c] = (await pool.dashboard()).accounts
+  await pool.setPriority(a.accountKey, 1)
+  await pool.setManualAccount(b.accountKey, true)
+  t.mock.method(ctx.credential, "activate", async () => {
+    t.mock.method(ctx.integration.connection, "active", async () => { throw new Error("verification failed") }, { times: 1 })
+  }, { times: 1 })
+  const change = pool.setManualAccount(c.accountKey, true)
+  const queued = makePool().prepare()
+  await assert.rejects(change, /verification failed/)
+  assert.equal(await queued, "B")
+  const dashboard = await pool.dashboard()
+  assert.equal(dashboard.manualAccountKey, b.accountKey)
+  assert.equal(dashboard.history.length, 1)
+  assert.deepEqual(switches, ["B"])
+})
+
+test("late provider corrections do not roll a crossed daily or weekly boundary forward", async () => {
+  const minute = 60_000
+  for (const weekly of [false, true]) {
+    const { pool, makePool, state } = fixture()
+    state.now = start + 10 * hour - minute
+    const { accountKey } = (await pool.dashboard()).accounts[0]
+    const schedule = { anchor: start + 10 * hour, repeat: weekly ? "weekly" : "daily", timeZone: "UTC" } as const
+    await pool.setSchedule(accountKey, schedule, weekly)
+    await pool.exhaust("A", start + 12 * hour, "provider", weekly)
+    state.now += 2 * minute
+    const reloaded = makePool()
+    const corrected = start + 12 * hour + 5 * minute
+    await reloaded.exhaust("A", corrected, "provider", weekly)
+    assert.equal((await reloaded.dashboard()).accounts[0].resetAt, corrected)
+
+    const edited = start + 14 * hour
+    await reloaded.setSchedule(accountKey, { ...schedule, anchor: edited }, weekly)
+    await makePool().exhaust("A", start + 13 * hour, "provider", weekly)
+    assert.equal((await pool.dashboard()).accounts[0].resetAt, edited)
+    await pool.setSchedule(accountKey, null, weekly)
+    assert.equal((await pool.dashboard()).accounts[0].resetAt, start + 13 * hour)
+  }
+})
+
+test("the first provider deadline can shorten a fallback after reload", async () => {
+  const { pool, makePool } = fixture()
+  await pool.exhaust("A", start + hour, "fallback")
+  await makePool().exhaust("A", start + 60_000, "provider")
+  assert.equal((await pool.dashboard()).accounts[0].resetAt, start + 60_000)
+})
+
+test("ordinary and unspecified failures share weekly evidence only for the same pause, in either order", async () => {
+  for (const ordinaryFirst of [true, false]) {
+    const { pool, switches } = fixture()
+    const resetAt = start + 48 * hour
+    const reading = { observedAt: start, plan: "plus", meters: [{ used: 100, minutes: 10080, resetAt }] }
+    pool.observe("A", reading)
+    const ordinary = () => pool.exhaust("A", start + 2 * hour, "provider", false)
+    const unspecified = () => pool.exhaust("A", start + hour, "fallback")
+    await Promise.all(ordinaryFirst ? [ordinary(), unspecified()] : [unspecified(), ordinary()])
+    const paused = (await pool.dashboard()).accounts[0]
+    assert.equal(paused.reading, null)
+    assert.equal(paused.weeklyPause, true)
+    assert.equal(paused.resetAt, resetAt)
+    assert.deepEqual(switches, ["B"])
+
+    await pool.resume(paused.pauseId!)
+    pool.observe("A", reading)
+    await ordinary()
+    const short = (await pool.dashboard()).accounts[0]
+    assert.equal(short.weeklyPause, false)
+    assert.equal(short.reading, null)
+    // A request sent before the ordinary pause delivers a late weekly frame.
+    pool.observe("A", reading)
+    assert.deepEqual(await pool.resume(paused.pauseId!), { resumed: false })
+    assert.deepEqual((await pool.dashboard()).accounts[0].reading, reading)
+    assert.deepEqual(await pool.resume(short.pauseId!), { resumed: true })
+    assert.equal((await pool.dashboard()).accounts[0].reading, null)
+    await unspecified()
+    assert.equal((await pool.dashboard()).accounts[0].resetAt, start + hour)
+  }
+})
+
+test("prepare releases a revoked manual account and selects the preferred available backup", async () => {
+  const { ctx, pool, deadlines, switches } = fixture()
+  const [, , b, c] = (await pool.dashboard()).accounts
+  await pool.setPriority(c.accountKey, 1)
+  await pool.setManualAccount(b.accountKey, true)
+  const selected = await ctx.integration.connection.active("openai")
+  assert.ok(selected)
+  Object.assign(selected, { status: { status: "needs_auth" } })
+  assert.equal(await pool.prepare(), "C")
+  assert.equal(deadlines.has("manual-account"), false)
+  assert.deepEqual(switches, ["B", "C"])
+  assert.equal((await pool.dashboard()).history[0].reason, "unavailable")
+})
+
+test("resolve sanitizes a storage failure in both the error and warning, then recovers", async t => {
+  const { ctx, hooks } = fixture()
+  const cleanup = await plugin.setup(ctx)
+  t.after(async () => { await cleanup?.() })
+  const warn = t.mock.method(console, "warn", () => {})
+  t.mock.method(ctx.storage, "get", async () => { throw new Error("private-storage-details") }, { times: 1 })
+  const resolve = hooks.get("experimental.model.resolve")!
+  const req = { sessionID: "resolve", kind: "primary", model: { id: "gpt", providerID: "openai" } }
+  await assert.rejects(resolve(req), { message: "OpenAI Pool: could not check account availability. Try again or check /openai-pool." })
+  await resolve(req)
+  assert.equal(warn.mock.callCount(), 1)
+  assert.deepEqual(warn.mock.calls[0].arguments, ["[openai-oauth-pool] Could not inspect or switch the OpenAI connection."])
+})
+
+test("WebSocket telemetry follows the sent request, not the current selection or unrelated frames", async t => {
+  const { ctx, hooks, state } = fixture()
+  const register = t.mock.method(ctx.rpc, "register")
+  const cleanup = await plugin.setup(ctx)
+  t.after(async () => { await cleanup?.() })
+  const { dashboard } = register.mock.calls[0].arguments[1] as unknown as Pick<ReturnType<typeof createPool>, "dashboard">
+  const receive = hooks.get("experimental.ws.receive")!
+  const req = { sessionID: "ws", kind: "primary", model: { id: "gpt", providerID: "openai" } }
+  const frame = JSON.stringify({ type: "codex.rate_limits", rate_limits: {
+    secondary: { used_percent: 100, window_minutes: 10080, reset_at: Math.floor(Date.now() / 1000) + 3600 },
+  } })
+  await hooks.get("experimental.model.resolve")!(req)
+  await receive({ ...req, frame })
+  await hooks.get("model.request")!(req)
+  await receive({ ...req, frame, sessionID: "other" })
+  await receive({ ...req, frame, kind: "compaction" })
+  await receive({ ...req, frame, model: { ...req.model, id: "other" } })
+  await receive({ ...req, frame: frame.replace("codex.rate_limits", "response.delta") })
+  assert.ok((await dashboard()).accounts.every(c => c.reading === null))
+  state.active = "B"
+  await receive({ ...req, frame })
+  const [a, , b] = (await dashboard()).accounts
+  assert.equal(a.reading?.meters[0].minutes, 10080)
+  assert.equal(b.reading, null)
 })

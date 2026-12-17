@@ -16,8 +16,7 @@ export function parseReading(frame: string, now: number): Reading | undefined {
   let event
   try { event = JSON.parse(frame) } catch { return }
   if (event?.type !== "codex.rate_limits" || !event.rate_limits) return
-  const name = event.metered_limit_name ?? event.limit_name
-  if (name && name !== "codex") return
+  if ([event.metered_limit_name, event.limit_name].some(name => name != null && name !== "codex")) return
   const meters = [event.rate_limits.primary, event.rate_limits.secondary].flatMap(w => {
     if (!Number.isFinite(w?.used_percent) || w.used_percent < 0 || w.used_percent > 100) return []
     const reset = Number.isFinite(w.reset_at) ? w.reset_at * 1000 : null

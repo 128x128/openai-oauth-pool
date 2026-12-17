@@ -2,6 +2,15 @@ import { Temporal } from "@js-temporal/polyfill"
 import type { Schedule } from "./rpc.ts"
 
 export const hour = 3_600_000
+const minute = hour / 60
+const day = 24 * hour
+const countdown = new RegExp(
+  String.raw`^(?:(?:через|in)\s+)?` +
+  String.raw`(?:(\d+)\s*(?:д(?:ень|н(?:я|ей)?)?|d(?:ays?)?)\.?\s*)?` +
+  String.raw`(?:(\d+)\s*(?:ч(?:ас(?:а|ов)?)?|h(?:rs?|ours?)?)\.?\s*)?` +
+  String.raw`(?:(\d+)\s*(?:м(?:ин(?:ут[аы]?)?)?|m(?:ins?|inutes?)?)\.?)?$`,
+  "iu",
+)
 export const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 export const repeats = {
   once: "Один раз",
@@ -53,4 +62,15 @@ export function parseLocalInput(value: string, timeZone: string) {
   } catch {
     return NaN
   }
+}
+
+export function resetFromCountdown(input: string, now: number): number | null {
+  const match = countdown.exec(input.trim())
+  if (!match) return null
+  const [, days, hours, minutes] = match
+  if (days === undefined && hours === undefined && minutes === undefined) return null
+  // The displayed countdown can round down by up to one of the smallest shown units.
+  const rounding = minutes !== undefined ? minute : hours !== undefined ? hour : day
+  const at = now + Number(days ?? 0) * day + Number(hours ?? 0) * hour + Number(minutes ?? 0) * minute + rounding
+  return Number.isSafeInteger(at) && at > now ? at : null
 }

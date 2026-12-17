@@ -15,8 +15,10 @@ export default Plugin.define({
     const pool = createPool(ctx, controller.signal, Date.now, changed)
     const registration = await ctx.rpc.register(PoolRpc, {
       dashboard: () => pool.dashboard(),
-      setSchedule: ({ accountKey, schedule }) => pool.setSchedule(accountKey, schedule),
+      setSchedule: ({ accountKey, schedule, weekly }) => pool.setSchedule(accountKey, schedule, weekly),
+      setLocalSchedule: input => pool.setLocalSchedule(input),
       setPriority: ({ accountKey, priority }) => pool.setPriority(accountKey, priority),
+      setSubscription: ({ accountKey, until }) => pool.setSubscription(accountKey, until),
       setManualAccount: ({ accountKey, enabled }) => pool.setManualAccount(accountKey, enabled),
       resume: ({ pauseId }) => pool.resume(pauseId),
     })
@@ -70,7 +72,7 @@ export default Plugin.define({
       requests.delete(event.sessionID)
       event.decision = { retry: false }
       try {
-        const next = await pool.exhaust(request.id, reset.time, reset.source)
+        const next = await pool.exhaust(request.id, reset.time, reset.source, reset.weekly)
         // Let OpenCode rebuild a primary request. Compaction may reuse stale auth.
         event.decision = next && request.kind === "primary"
           ? { retry: true, delay: retryMs }
@@ -94,7 +96,7 @@ export default Plugin.define({
         requests.delete(event.data.sessionID)
         if (!request.sent || event.type !== "session.execution.failed") continue
         const reset = quotaDeadline(event.data.error, Date.now())
-        if (reset) await pool.exhaust(request.id, reset.time, reset.source).catch(warn)
+        if (reset) await pool.exhaust(request.id, reset.time, reset.source, reset.weekly).catch(warn)
       }
     })().catch(() => { if (!controller.signal.aborted) warn() })
 

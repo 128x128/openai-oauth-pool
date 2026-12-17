@@ -25,6 +25,15 @@ const Account = Schema.Struct({
   accountKey: Schema.String,
   credentialID: Schema.String,
   schedule: Schema.NullOr(Schedule),
+  scheduleLocal: Schema.NullOr(Schema.String),
+  scheduleNextAt: optionalTime,
+  weeklySchedule: Schema.NullOr(Schedule),
+  weeklyScheduleLocal: Schema.NullOr(Schema.String),
+  weeklyScheduleNextAt: optionalTime,
+  weeklyPause: Schema.Boolean,
+  subscriptionUntil: Schema.NullOr(Schema.String),
+  legacySubscriptionCountdownAt: optionalTime,
+  subscriptionExpired: Schema.Boolean,
   priority: Priority,
   number: Schema.Number,
   label: Schema.NullOr(Schema.String),
@@ -36,6 +45,21 @@ const Account = Schema.Struct({
   source: Schema.Literals(["provider", "schedule", "fallback", "unknown"]),
   reading: Schema.NullOr(Reading),
 })
+const SwitchReason = Schema.Literals(["manual", "quota", "priority", "unavailable"])
+export type SwitchReason = typeof SwitchReason.Type
+export const SwitchRecord = Schema.Struct({
+  from: Schema.NullOr(Schema.String),
+  to: Schema.String,
+  at: Schema.Number,
+  reason: SwitchReason,
+})
+export type SwitchRecord = typeof SwitchRecord.Type
+const Selection = Schema.Struct({
+  reason: Schema.Literals(["manual", "priority", "staying", "wait", "auth", "disabled", "noOAuth"]),
+  nextRequest: Schema.NullOr(Schema.String),
+  nextOnLimit: Schema.NullOr(Schema.String),
+  higherPriority: Schema.Array(Schema.String),
+})
 const Dashboard = Schema.Struct({
   checkedAt: Schema.Number,
   timeZone: Schema.String,
@@ -44,6 +68,8 @@ const Dashboard = Schema.Struct({
   fallbackMs: Schema.Number,
   retryMs: Schema.Number,
   lastSwitch: Schema.NullOr(Schema.Struct({ from: Schema.Number, to: Schema.Number, at: Schema.Number })),
+  history: Schema.Array(SwitchRecord),
+  selection: Selection,
 })
 export type Dashboard = typeof Dashboard.Type
 export type Account = typeof Account.Type
@@ -54,11 +80,26 @@ export const PoolRpc = Rpc.define({
   methods: {
     dashboard: { input: Empty, output: Schema.toStandardSchemaV1(Dashboard) },
     setSchedule: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ accountKey: Schema.String, schedule: Schema.NullOr(Schedule) })),
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        accountKey: Schema.String, schedule: Schema.NullOr(Schedule), weekly: Schema.optional(Schema.Boolean),
+      })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ saved: Schema.Boolean })),
+    },
+    setLocalSchedule: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        accountKey: Schema.String, date: Schema.String, repeat: Schedule.fields.repeat, timeZone: Schema.String,
+        weekly: Schema.optional(Schema.Boolean),
+      })),
       output: Schema.toStandardSchemaV1(Schema.Struct({ saved: Schema.Boolean })),
     },
     setPriority: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ accountKey: Schema.String, priority: Priority })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ saved: Schema.Boolean })),
+    },
+    setSubscription: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        accountKey: Schema.String, until: Schema.NullOr(Schema.String),
+      })),
       output: Schema.toStandardSchemaV1(Schema.Struct({ saved: Schema.Boolean })),
     },
     setManualAccount: {

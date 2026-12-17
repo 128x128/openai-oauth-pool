@@ -28,6 +28,7 @@ function decode(text: string) {
 
 export const fallbackMs = hour
 export const retryMs = 500
+export const weeklyMinutes = 7 * 24 * 60
 
 /** Only subscription exhaustion, never a generic 429, network error or rate throttle. */
 export function quotaDeadline(error: Failure, now: number) {
@@ -54,24 +55,28 @@ export function quotaDeadline(error: Failure, now: number) {
   const byMessage = chatGptLimit.test(message) || (classified && explicitMessage.test(message))
   if (!subscriptionLimit && !byCode && (!byMessage || /rate limit|per minute|per second/i.test(message))) return
 
+  const window = parts.map(p => p.window_minutes)
+    .find(value => (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value.trim()))) &&
+      Number.isSafeInteger(Number(value)) && Number(value) > 0)
+  const weekly = window === undefined ? undefined : Number(window) === weeklyMinutes
   const valid = (time: number) => Number.isFinite(time) && time > now && time <= now + 90 * 86400_000
   for (const part of parts) {
     for (const value of [part.resets_at, part.reset_at, part.resetAt]) {
       if (typeof value !== "string" && typeof value !== "number") continue
       const n = Number(value)
       const time = Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(String(value))
-      if (valid(time)) return { time, source: "provider" as const }
+      if (valid(time)) return { time, source: "provider" as const, weekly }
     }
   }
   for (const part of parts) {
     for (const value of [part.resets_in_seconds, part.reset_after_seconds, part.retry_after]) {
       if (typeof value !== "number" && typeof value !== "string") continue
       const time = now + Number(value) * 1000
-      if (valid(time)) return { time, source: "provider" as const }
+      if (valid(time)) return { time, source: "provider" as const, weekly }
     }
   }
   const retry = now + (error.retryAfterMs ?? 0)
   return valid(retry)
-    ? { time: retry, source: "provider" as const }
-    : { time: now + fallbackMs, source: "fallback" as const }
+    ? { time: retry, source: "provider" as const, weekly }
+    : { time: now + fallbackMs, source: "fallback" as const, weekly }
 }

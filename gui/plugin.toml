@@ -1,0 +1,10 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "openai-oauth-pool"
+name = "OpenAI Pool"
+version = "0.2.0"
+contract = "1.20"
+description = "Manage saved OpenAI OAuth accounts and cooldowns"
+capabilities = ["server-write"]
+
+[[stores]]
+name = "language"
