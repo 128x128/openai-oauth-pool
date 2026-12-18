@@ -79,6 +79,16 @@ export const PoolRpc = Rpc.define({
   id: "openai-oauth-pool",
   methods: {
     dashboard: { input: Empty, output: Schema.toStandardSchemaV1(Dashboard) },
+    update: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ force: Schema.optional(Schema.Boolean) })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({
+        current: Schema.String,
+        status: Schema.Literals(["current", "available", "unavailable"]),
+        version: Schema.optional(Schema.String),
+        mode: Schema.optional(Schema.Literals(["local", "manual"])),
+        reason: Schema.optional(Schema.Literals(["git", "asset", "unsupported"])),
+      })),
+    },
     setSchedule: {
       input: Schema.toStandardSchemaV1(Schema.Struct({
         accountKey: Schema.String, schedule: Schema.NullOr(Schedule), weekly: Schema.optional(Schema.Boolean),

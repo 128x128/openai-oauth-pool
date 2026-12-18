@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import test, { type TestContext } from "node:test"
 import type { Plugin } from "@opencode/plugin"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { Rpc } from "@opencode/plugin/rpc"
 import plugin from "../src/index.ts"
 import { PoolRpc } from "../src/rpc.ts"
+
+globalThis.fetch = async () => new Response(null, { status: 404 })
 
 const credential = {
   type: "credential", method: "oauth", id: "fake-credential", label: "Fixture account", accessToken: "fake-token",
@@ -86,6 +89,9 @@ async function fixture(t: TestContext) {
 
 test("registered RPC methods accept Standard Schema inputs and return valid outputs", async t => {
   const { call, changes, pause } = await fixture(t)
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"))
+  assert.deepEqual(await call("update", {}), { current: version, status: "unavailable" })
+  await assert.rejects(call("update", { force: "yes" }), /Invalid RPC input/)
   const { accounts: [{ accountKey }] } = await call("dashboard", {})
   const schedule = { anchor: resetAt, repeat: "weekly", timeZone: "UTC" }
   assert.deepEqual(await call("setSchedule", { accountKey, schedule, weekly: true }), { saved: true })

@@ -16,14 +16,15 @@ function signal() {
   }
 }
 
-function load(file: string, modules: Record<string, unknown> = {}) {
+function load(file: string, modules: Record<string, unknown> = {}, timers?: Map<number, () => void>) {
   const module = { exports: {} as unknown }
   runInNewContext(readFileSync(new URL(`../gui/${file}`, import.meta.url), "utf8"), {
     module, require: (name: string) => {
       assert.ok(Object.hasOwn(modules, name), `unexpected host module ${name}`)
       return modules[name]
     },
-    setInterval: () => 1, clearInterval: () => {},
+    setInterval: (callback: () => void, ms: number) => { timers?.set(ms, callback); return ms },
+    clearInterval: (id: number) => { timers?.delete(id) },
   })
   return module.exports
 }
@@ -81,15 +82,23 @@ function rune(options: {
   date?: (at: number, preset: string) => string
   select?: (spec: Select) => Promise<string | null>
   prompt?: (spec: Prompt) => Promise<string | null>
+  local?: boolean
   rpc: (method: string, input: object, scope: Scope) => unknown
 }) {
   let panel!: { onFocus: () => void; render: (view: object, props: object) => unknown }
+  let dialog!: { render: (view: object, props: object) => unknown; onDismiss: () => void }
+  let dialogOpen = false
   const commands = new Map<string, () => Promise<void>>()
   let opened = ""
   const calls: [string, string, object, Scope][] = []
   const errors: string[] = []
   const successes: string[] = []
+  const links: string[] = []
+  const copied: string[] = []
   const routedChanged = signal()
+  const timers = new Map<number, () => void>()
+  let time = now
+  let panelState = "hidden"
   let session = { id: "session", serverId: target.server, directory: target.directory }
   const ui = new Proxy({}, { get: (_, kind) => (...args: unknown[]) => ({ kind, args }) })
   const setup = load("init.js", {
@@ -97,23 +106,28 @@ function rune(options: {
     "@opencode/ui": ui,
     "./text": load("text.js"),
     "./overview": load("overview.js", { "@opencode/ui": ui }),
-  }) as (context: object) => void
+  }, timers) as (context: object) => void
   setup({
     CreateSignal: signal, Disposing: signal(),
     AddPanel: (spec: typeof panel) => { panel = spec },
+    AddDialog: (spec: typeof dialog) => { dialog = spec },
     AddCommand: (spec: { slash: { name: string }; run: () => Promise<void> }) => { commands.set(spec.slash.name, spec.run) },
     services: {
-      Layout: { OpenPanel: (id: string) => { opened = id }, PanelState: () => opened ? "visible" : "hidden" },
+      Layout: { OpenPanel: (id: string) => { opened = id; panelState = "visible" }, PanelState: () => panelState },
       Sessions: { Routed: () => session, RoutedChanged: routedChanged },
       Store: { Value: () => ({ Get: () => options.language ?? "en", Version: () => 0 }) },
-      System: { Now: () => now },
+      System: { Now: () => time, OpenExternal: (url: string) => links.push(url), CopyText: (value: string) => copied.push(value) },
       I18n: { Date: options.date ?? (() => "20:00") },
       Dialog: {
+        IsOpen: (id: string) => id === "update" && dialogOpen,
+        Open: (id: string) => { assert.equal(id, "update"); dialogOpen = true },
+        Close: () => { dialogOpen = false },
         SelectAsync: options.select ?? (() => assert.fail("unexpected select")),
         PromptAsync: options.prompt ?? (() => assert.fail("unexpected prompt")),
       },
       Toast: { Error: (message: string) => errors.push(message), Success: (message: string) => successes.push(message) },
       Server: {
+        IsLocal: () => options.local ?? true,
         Connected: signal(), OnEvent: signal,
         RpcAsync: async (id: string, method: string, input: object, scope: Scope) => {
           calls.push([id, method, structuredClone(input), structuredClone(scope)])
@@ -134,9 +148,13 @@ function rune(options: {
     return tree
   } }
   return {
-    open, choose, calls, errors, successes, opened: () => opened,
+    open, choose, calls, errors, successes, links, copied, opened: () => opened,
     route: (next: typeof session) => { session = next; routedChanged.Fire() },
     render: () => panel.render(view, { sessionId: session.id, width: 364 }),
+    dialog: () => dialogOpen ? dialog.render(view, {}) : null,
+    focus: () => panel.onFocus(),
+    setVisible: (visible: boolean) => { panelState = visible ? "visible" : "listed" },
+    advance: (ms: number) => { time += ms; timers.get(30000)?.() },
   }
 }
 
@@ -145,6 +163,166 @@ function button(tree: unknown, key: "text" | "label", value: string) {
   assert.ok(node, `missing button: ${value}`)
   return node.args[0] as { onPress: () => Promise<void>; disabled?: boolean; loading?: boolean }
 }
+
+test("update banner validates releases and opens only on an explicit action", async () => {
+  const pool = rune({ rpc: method => ok(method === "dashboard" ? dashboard([]) :
+    { current: "0.3.0", status: "available", version: "0.4.0", mode: "local" }) })
+  await pool.open()
+  let tree = pool.render()
+  assert.equal(pool.links.length, 0)
+  await button(tree, "text", "Update…").onPress()
+  const dialog = pool.dialog()
+  assert.match(JSON.stringify(dialog), /0.3.0 → 0.4.0/)
+  assert.match(JSON.stringify(dialog), /Windows EBUSY:.*PowerShell.*another folder.*cd.*copied command.*full path/)
+  await button(dialog, "text", "Copy command").onPress()
+  assert.deepEqual(pool.copied, ["node scripts/update.mjs 0.4.0"])
+  await button(tree, "text", "Open release").onPress()
+  assert.deepEqual(pool.links, ["https://github.com/128x128/openai-oauth-pool/releases/tag/v0.4.0"])
+  await button(tree, "text", "Check for updates").onPress()
+  assert.deepEqual(pool.calls.filter(([, method]) => method === "update").map(([, , input]) => input), [{}, { force: true }])
+})
+
+test("updates reject unsafe versions and never suggest local helper on remote or mismatched servers", async () => {
+  for (const [current, version, local, mode] of [
+    ["0.3.0", "1.2.3/evil", true, "local"],
+    ["0.3.0", "1.2.3\n", true, "local"],
+    ["0.2.0", "1.2.3", true, "local"],
+    ["0.3.0", "1.2.3", false, "local"],
+    ["0.3.0", "1.2.3", true, "manual"],
+  ] as const) {
+    const pool = rune({ local, rpc: method => ok(method === "dashboard" ? dashboard([]) :
+      { current, status: "available", version, mode }) })
+    await pool.open()
+    const tree = JSON.stringify(pool.render())
+    assert.doesNotMatch(tree, /Update…/)
+    if (version.includes("/") || version.includes("\n")) assert.match(tree, /Could not check for updates/)
+  }
+})
+
+test("Russian update errors and git mode are safe", async () => {
+  const pool = rune({ language: "ru", rpc: method => ok(method === "dashboard" ? dashboard([]) :
+    { current: "0.3.0", status: "available", version: "0.4.0", mode: "manual", reason: "git" }) })
+  await pool.open()
+  const tree = JSON.stringify(pool.render())
+  assert.match(tree, /Проверить обновления/)
+  assert.match(tree, /Открыть релиз/)
+  assert.doesNotMatch(tree, /Обновить…/)
+})
+
+test("update dialog is invalidated on route change, including stale copy handlers", async () => {
+  const pool = rune({ rpc: method => ok(method === "dashboard" ? dashboard([]) :
+    { current: "0.3.0", status: "available", version: "0.4.0", mode: "local" }) })
+  await pool.open()
+  await button(pool.render(), "text", "Update…").onPress()
+  const stale = button(pool.dialog(), "text", "Copy command")
+  pool.route({ id: "other", serverId: "remote", directory: "/other" })
+  assert.equal(pool.dialog(), null)
+  await stale.onPress()
+  assert.deepEqual(pool.copied, [])
+})
+
+test("Russian dialog copies only the command and closes", async () => {
+  const pool = rune({ language: "ru", rpc: method => ok(method === "dashboard" ? dashboard([]) :
+    { current: "0.3.0", status: "available", version: "0.4.0", mode: "local" }) })
+  await pool.open()
+  await button(pool.render(), "text", "Обновить…").onPress()
+  const dialog = pool.dialog()
+  assert.match(JSON.stringify(dialog), /Текущая → новая/)
+  assert.match(JSON.stringify(dialog), /Windows EBUSY:.*PowerShell.*другой папке.*cd.*скопированную команду.*полный путь/)
+  await button(dialog, "text", "Скопировать команду").onPress()
+  assert.deepEqual(pool.copied, ["node scripts/update.mjs 0.4.0"])
+  await button(dialog, "text", "Отмена").onPress()
+  assert.equal(pool.dialog(), null)
+})
+
+test("manual recheck does not duplicate a pending update request", async () => {
+  const pending = deferred<unknown>()
+  const pool = rune({ rpc: (method, input) => method === "dashboard" ? ok(dashboard([])) :
+    "force" in input ? ok({ current: "0.3.0", status: "current" }) : pending.promise })
+  await pool.open()
+  await button(pool.render(), "text", "Check for updates").onPress()
+  pending.resolve(ok({ current: "0.3.0", status: "available", version: "9.0.0", mode: "local" }))
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.match(JSON.stringify(pool.render()), /9\.0\.0/)
+  assert.equal(pool.calls.filter(([, method]) => method === "update").length, 1)
+})
+
+test("visible TTL checks, hidden resume, backoff and dialog safety", async () => {
+  let version = "0.4.0"
+  let mode = "local"
+  let failure = false
+  const pool = rune({ rpc: method => method === "dashboard" ? ok(dashboard([])) :
+    failure ? { ok: false } : ok({ current: "0.3.0", status: "available", version, mode }) })
+  const count = () => pool.calls.filter(([, method]) => method === "update").length
+  const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
+  await pool.open()
+  assert.equal(count(), 1)
+  const banner = JSON.stringify(pool.render())
+  assert.match(banner, /0.3.0 → 0.4.0/)
+  assert.doesNotMatch(banner, /Update manually using/)
+  await button(pool.render(), "text", "Update…").onPress()
+  pool.advance(3599999)
+  pool.focus()
+  assert.equal(count(), 1)
+  pool.advance(1)
+  await flush()
+  assert.equal(count(), 2)
+  assert.ok(pool.dialog())
+  version = "0.4.1"
+  pool.advance(3600000)
+  await flush()
+  assert.equal(count(), 3)
+  assert.equal(pool.dialog(), null)
+  await button(pool.render(), "text", "Update…").onPress()
+  mode = "manual"
+  pool.advance(3600000)
+  await flush()
+  assert.equal(count(), 4)
+  assert.equal(pool.dialog(), null)
+  pool.setVisible(false)
+  version = "0.5.0"
+  pool.advance(3600000)
+  assert.equal(count(), 4)
+  pool.setVisible(true)
+  pool.advance(30000)
+  await flush()
+  assert.equal(count(), 5)
+  failure = true
+  pool.advance(3600000)
+  await flush()
+  assert.equal(count(), 6)
+  pool.advance(30000)
+  pool.focus()
+  assert.equal(count(), 6)
+  pool.advance(30000)
+  await flush()
+  assert.equal(count(), 7)
+})
+
+test("GUI version matches manifest", () => {
+  const manifest = readFileSync(new URL("../gui/plugin.toml", import.meta.url), "utf8")
+  const init = readFileSync(new URL("../gui/init.js", import.meta.url), "utf8")
+  const version = /^version = "([^"]+)"$/m.exec(manifest)?.[1]
+  assert.ok(version)
+  assert.ok(init.includes(`const guiVersion = "${version}"`))
+})
+
+test("late update answers from a previous route are ignored", async () => {
+  const pending = deferred<unknown>()
+  const pool = rune({ rpc: (method, _, scope) => method === "dashboard" ? ok(dashboard([])) :
+    scope.server === "local" ? pending.promise : ok({ current: "0.3.0", status: "current" }) })
+  await pool.open()
+  pool.route({ id: "other", serverId: "remote", directory: "/other" })
+  await Promise.resolve()
+  await Promise.resolve()
+  pending.resolve(ok({ current: "0.3.0", status: "available", version: "9.0.0", mode: "local" }))
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.doesNotMatch(JSON.stringify(pool.render()), /9\.0\.0/)
+})
 
 test("Rune launcher scopes dashboard reads and account activation to the routed server", async () => {
   const blocked: Account = {
@@ -173,7 +351,7 @@ test("Rune launcher scopes dashboard reads and account activation to the routed 
   await button(tree, "text", "Make active").onPress()
   assert.deepEqual(pool.errors, [])
   assert.deepEqual(pool.successes, ["Active account: Backup"])
-  assert.deepEqual(calls, [
+  assert.deepEqual(calls.filter(([, method]) => method !== "update"), [
     ["openai-oauth-pool", "dashboard", {}, target],
     ["openai-oauth-pool", "setManualAccount", { accountKey: "test-account", enabled: true }, target],
     ["openai-oauth-pool", "dashboard", {}, target],
@@ -244,7 +422,7 @@ for (const copy of [
       [copy.weekly, copy.placeholder, undefined],
     ])
     assert.ok(prompts.slice(1).every(prompt => prompt.body?.endsWith(" · UTC")))
-    assert.deepEqual(pool.calls.filter(([, method]) => method !== "dashboard"), [
+    assert.deepEqual(pool.calls.filter(([, method]) => method !== "dashboard" && method !== "update"), [
       ["openai-oauth-pool", "setSubscription", { accountKey: account.accountKey, until: "2026-12-16" }, target],
       ...[["2027-01-03T04:05", "once", false], [copy.countdown, "once", false], [copy.countdown, "weekly", true]]
         .map(([date, repeat, weekly]) => ["openai-oauth-pool", "setLocalSchedule",

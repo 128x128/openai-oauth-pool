@@ -7,6 +7,9 @@ import { quotaDeadline, type Failure } from "../src/quota.ts"
 import { parseReading } from "../src/telemetry.ts"
 import { hour, localInput, nextReset, parseLocalInput } from "../src/schedule.ts"
 
+// Plugin setup queues a release check. Keep every setup in this test file offline.
+globalThis.fetch = async () => new Response(null, { status: 404 })
+
 const resetTime = (failure: Failure, now: number) => quotaDeadline(failure, now)?.time
 
 const start = Date.UTC(2026, 11, 16)

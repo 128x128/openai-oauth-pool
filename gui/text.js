@@ -41,6 +41,16 @@ const en = {
   subscription: "Subscription valid through", subscriptionExpired: "Expired", clearDate: "Clear date",
   subscriptionEdit: "Edit subscription end date", previousCountdown: "Previously saved countdown; enter an end date",
   subscriptionHint: "Enter the last day of the subscription (YYYY-MM-DD, inclusive).",
+  updateCheck: "Check for updates", updateChecking: "Checking for updates…",
+  updateCurrent: "The server plugin is up to date.", updateFailed: "Could not check for updates. Try again.",
+  updateAvailable: "Update available", updateOpen: "Open release",
+  updateManual: "Update manually using the exact release. No files are changed by this panel.",
+  updateLocalHint: "A local update may be possible. The helper will verify the installation before replacing files.",
+  updateMismatch: "The server and GUI versions differ or the server is remote. Use the exact release and update manually.",
+  updateInstructions: "Update…", updateDialogTitle: "Update the local plugin",
+  updateVersions: "Current → new", updateCopy: "Copy command", updateCopyFailed: "Could not copy the command.",
+  updateLocal: "Close Rune and stop the local OpenCode service. In a local terminal, from the installed plugin folder, run the command below. The helper will verify the installation before replacing files and ask you to type VERSION manually. This panel does not run the command.",
+  updateWindows: "Windows EBUSY: close terminals and processes holding the plugin folder. Start PowerShell in another folder (e.g. home), then cd to the plugin folder and run the copied command. Alternatively, run from another folder with the full path to scripts/update.mjs and the version entered manually.",
 }
 
 /** @type {typeof en} */
@@ -85,6 +95,16 @@ const ru = {
   subscription: "Подписка действует до", subscriptionExpired: "Истекла", clearDate: "Удалить дату",
   subscriptionEdit: "Изменить дату окончания подписки", previousCountdown: "Ранее сохранённый отсчёт; укажи дату окончания",
   subscriptionHint: "Укажи последний день подписки включительно в формате ГГГГ-ММ-ДД.",
+  updateCheck: "Проверить обновления", updateChecking: "Проверка обновлений…",
+  updateCurrent: "Серверный плагин обновлён.", updateFailed: "Не удалось проверить обновления. Попробуй снова.",
+  updateAvailable: "Доступно обновление", updateOpen: "Открыть релиз",
+  updateManual: "Обнови вручную через указанный релиз. Панель не изменяет файлы.",
+  updateLocalHint: "Возможно локальное обновление. Помощник проверит установку перед заменой файлов.",
+  updateMismatch: "Версии сервера и GUI различаются или сервер удалённый. Используй указанный релиз и обнови вручную.",
+  updateInstructions: "Обновить…", updateDialogTitle: "Обновление локального плагина",
+  updateVersions: "Текущая → новая", updateCopy: "Скопировать команду", updateCopyFailed: "Не удалось скопировать команду.",
+  updateLocal: "Закрой Rune и останови локальную службу OpenCode. В локальном терминале из папки установленного плагина выполни команду ниже. Помощник проверит установку перед заменой файлов и попросит вручную ввести VERSION. Панель не запускает команду.",
+  updateWindows: "Windows EBUSY: закрой терминалы и процессы, удерживающие папку плагина. Запусти PowerShell в другой папке (например, домашней), затем перейди через cd в папку плагина и выполни скопированную команду. Либо запусти из другой папки, вручную указав полный путь к scripts/update.mjs и версию.",
 }
 
 module.exports = { en, ru }

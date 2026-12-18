@@ -18,6 +18,13 @@ function countdown(ms, dayUnit) {
   return days ? `${days} ${dayUnit} ${time}` : time
 }
 
+/** @param {unknown} value */
+function stableVersion(value) {
+  if (typeof value !== "string" || value.length > 64) return false
+  const match = value.match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/)
+  return !!match && match[0] === value
+}
+
 module.exports = plugin.defineWindow(ctx => {
   const { Server, Sessions, Layout, Store, I18n, Dialog, Toast, System } = ctx.services
   const language = Store.Value("language", "ru")
@@ -32,6 +39,68 @@ module.exports = plugin.defineWindow(ctx => {
   let historyExpanded = false
   let generation = 0
   let refreshPending = false
+  const guiVersion = "0.3.0"
+  /** @type {{current: string, status: string, version?: string, mode?: string, reason?: string} | null} */
+  let update = null
+  let updateLoading = false
+  let updateError = false
+  let updateNext = 0
+  let updateSequence = 0
+  /** @type {{target: Scope, generation: number, current: string, version: string} | null} */
+  let updateDialog = null
+
+  function closeUpdateDialog() {
+    updateDialog = null
+    if (Dialog.IsOpen("update")) Dialog.Close()
+  }
+
+  function validUpdateDialog() {
+    const item = updateDialog
+    return !!item && item.generation === generation &&
+      current(item.target) && Server.IsLocal() && !updateError &&
+      update?.status === "available" && update.mode === "local" && !update.reason &&
+      update.current === guiVersion && update.current === item.current && update.version === item.version &&
+      stableVersion(item.version)
+  }
+
+  /** @param {boolean} force */
+  async function checkUpdate(force) {
+    const target = scope()
+    if (!target || updateLoading || (!force && System.Now() < updateNext)) return
+    const id = generation
+    const request = ++updateSequence
+    updateLoading = true
+    updateError = false
+    changed.Fire()
+    try {
+      const response = await Server.RpcAsync(rpcID, "update", force ? { force: true } : {}, options(target))
+      const value = response.json?.output
+      if (!response.ok || !value || typeof value !== "object" ||
+          !stableVersion(value.current) ||
+          !["current", "available", "unavailable"].includes(value.status) ||
+          (value.version !== undefined && !stableVersion(value.version)) ||
+          (value.mode !== undefined && !["local", "manual"].includes(value.mode)) ||
+          (value.reason !== undefined && !["git", "asset", "unsupported"].includes(value.reason)) ||
+          (value.status === "available" && !value.version)) throw new Error("Invalid update response")
+      if (id !== generation || request !== updateSequence || !current(target)) return
+      update = { current: value.current, status: value.status, version: value.version, mode: value.mode, reason: value.reason }
+      updateError = value.status === "unavailable"
+      updateNext = System.Now() + (updateError ? 60000 : 3600000)
+      if (updateDialog && !validUpdateDialog()) closeUpdateDialog()
+    } catch {
+      if (id === generation && request === updateSequence && current(target)) {
+        update = null
+        updateError = true
+        updateNext = System.Now() + 60000
+        closeUpdateDialog()
+      }
+    } finally {
+      if (id === generation && request === updateSequence && current(target)) {
+        updateLoading = false
+        changed.Fire()
+      }
+    }
+  }
 
   function scope() {
     const session = Sessions.Routed()
@@ -99,8 +168,15 @@ module.exports = plugin.defineWindow(ctx => {
     picking = false
     historyExpanded = false
     refreshPending = false
+    updateSequence++
+    update = null
+    updateLoading = false
+    updateError = false
+    updateNext = 0
+    closeUpdateDialog()
     changed.Fire()
     if (visible()) void refresh()
+    if (Layout.PanelState("pool") === "visible") void checkUpdate(false)
   })
   Server.OnEvent(`rpc.${rpcID}.changed`).Connect(() => {
     if (visible()) void refresh()
@@ -110,6 +186,7 @@ module.exports = plugin.defineWindow(ctx => {
   })
   const refreshTimer = setInterval(() => {
     if (visible() && !loading && !saving) void refresh()
+    if (Layout.PanelState("pool") === "visible") void checkUpdate(false)
   }, 30000)
   const clockTimer = setInterval(() => {
     if (!visible() || !data) return
@@ -122,6 +199,8 @@ module.exports = plugin.defineWindow(ctx => {
   }, 1000)
   ctx.Disposing.Connect(() => {
     generation++
+    updateSequence++
+    closeUpdateDialog()
     clearInterval(refreshTimer)
     clearInterval(clockTimer)
   })
@@ -358,7 +437,32 @@ module.exports = plugin.defineWindow(ctx => {
     requiresSession: true, keywords: "oauth accounts limits quota лимиты аккаунты квота",
     run: async () => {
       Layout.OpenPanel("pool")
+      void checkUpdate(false)
       if (!loading) await refresh()
+    },
+  })
+  ctx.AddDialog({
+    id: "update", title: text().updateDialogTitle,
+    onDismiss: () => { updateDialog = null },
+    render() {
+      const copy = text()
+      const item = updateDialog
+      if (!item || !validUpdateDialog()) return null
+      const command = `node scripts/update.mjs ${item.version}`
+      return ui.col({ gap: 10, pad: 12 }, [
+        ui.text(copy.updateDialogTitle, { size: 17 }),
+        ui.text(`${copy.updateVersions}: ${item.current} → ${item.version}`, { wrap: true }),
+        ui.text(copy.updateLocal.split("VERSION").join(item.version), { wrap: true }),
+        ui.text(copy.updateWindows, { wrap: true }),
+        ui.text(command, { wrap: true }),
+        ui.row({ gap: 6 }, [
+          ui.button({ text: copy.updateCopy, onPress: () => {
+            if (updateLoading || !validUpdateDialog() || updateDialog !== item) return
+            try { System.CopyText(command) } catch { Toast.Error(text().updateCopyFailed) }
+          } }),
+          ui.button({ text: copy.cancel, onPress: closeUpdateDialog }),
+        ]),
+      ])
     },
   })
   ctx.AddCommand({
@@ -369,7 +473,7 @@ module.exports = plugin.defineWindow(ctx => {
     id: "pool", title: text().title, width: 364, icon: "status",
     tabTitle: () => text().title,
     mobile: { kind: "drawer", title: text().title, icon: "status", order: 46 },
-    onFocus: () => { if (!loading) void refresh() },
+    onFocus: () => { if (!loading) void refresh(); void checkUpdate(false) },
     render(view, props) {
       return view.Memo("pool", `${props.sessionId}:${props.width}:${changed.Version()}:${language.Version()}`, () => {
         const copy = text()
@@ -383,6 +487,31 @@ module.exports = plugin.defineWindow(ctx => {
             ui.select({ value: language.Get(), options: [{ label: "Русский", value: "ru" }, { label: "English", value: "en" }],
               onChange: event => language.Set(event.value === "en" ? "en" : "ru") }),
             ui.button({ text: copy.refresh, loading, size: "small", onPress: refresh }),
+          ]),
+          ui.col({ gap: 5 }, [
+            ui.button({ text: copy.updateCheck, size: "small", loading: updateLoading,
+              onPress: () => checkUpdate(true) }),
+            updateLoading && ui.text(copy.updateChecking, { size: 12, wrap: true }),
+            updateError && ui.text(copy.updateFailed, { size: 12, wrap: true }),
+            !updateLoading && !updateError && update?.status === "current" && ui.text(copy.updateCurrent, { size: 12, wrap: true }),
+            !updateLoading && !updateError && update?.status === "available" && update.version && ui.col({ gap: 5 }, [
+              ui.text(`${copy.updateAvailable}: ${update.current} → ${update.version}`, { size: 12, wrap: true }),
+              ui.text(update.current !== guiVersion || !Server.IsLocal() ? copy.updateMismatch :
+                update.mode === "local" && !update.reason ? copy.updateLocalHint : copy.updateManual, { size: 12, wrap: true }),
+              ui.button({ text: copy.updateOpen, size: "small", onPress: () => {
+                if (!updateLoading && update?.status === "available" && update.version && stableVersion(update.version))
+                  System.OpenExternal(`https://github.com/128x128/openai-oauth-pool/releases/tag/v${update.version}`)
+              } }),
+              update.mode === "local" && !update.reason && update.current === guiVersion && Server.IsLocal() &&
+                ui.button({ text: copy.updateInstructions, size: "small", onPress: () => {
+                  const target = scope()
+                  if (!target || updateLoading || updateError || update?.status !== "available" ||
+                      update.mode !== "local" || update.reason || update.current !== guiVersion ||
+                      !update.version || !Server.IsLocal()) return
+                  updateDialog = { target, generation, current: update.current, version: update.version }
+                  if (validUpdateDialog()) Dialog.Open("update")
+                } }),
+            ]),
           ]),
           failed && ui.text(copy.failed, { color: "status-danger", wrap: true }),
           !snapshot && loading && ui.text(copy.loading, { wrap: true }),

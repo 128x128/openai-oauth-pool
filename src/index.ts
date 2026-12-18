@@ -3,6 +3,7 @@ import { createPool } from "./pool.ts"
 import { quotaDeadline, retryMs } from "./quota.ts"
 import { PoolRpc } from "./rpc.ts"
 import { parseReading } from "./telemetry.ts"
+import { checkUpdate, queueUpdateCheck } from "./update.ts"
 
 const openai = { providerID: "openai" }
 type Dispatch = { id: string; time: number; kind: "primary" | "compaction"; model: string; sent: boolean }
@@ -13,8 +14,10 @@ export default Plugin.define({
     const controller = new AbortController()
     const changed = () => { void registration.events.emit("changed", {}).catch(() => {}) }
     const pool = createPool(ctx, controller.signal, Date.now, changed)
+    queueUpdateCheck()
     const registration = await ctx.rpc.register(PoolRpc, {
       dashboard: () => pool.dashboard(),
+      update: ({ force }) => checkUpdate(force),
       setSchedule: ({ accountKey, schedule, weekly }) => pool.setSchedule(accountKey, schedule, weekly),
       setLocalSchedule: input => pool.setLocalSchedule(input),
       setPriority: ({ accountKey, priority }) => pool.setPriority(accountKey, priority),
